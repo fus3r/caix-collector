@@ -1,0 +1,12 @@
+[package]
+name = "caix-pilot"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+caix-core = { path = "../caix-core" }
+ed25519-dalek = { version = "2.2.0", features = ["pkcs8"] }
+getrandom = "0.3"
+base64ct = "1.8.3"
+zeroize = "1.9.2"
+ed25519 = { version = "2.2", features = ["zeroize"] }

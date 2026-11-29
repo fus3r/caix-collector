@@ -1,0 +1,2 @@
+# DER public key compiled into the binary.
+crates/caix-cli/release-key.pub -text

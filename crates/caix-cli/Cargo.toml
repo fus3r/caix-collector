@@ -1,0 +1,16 @@
+[package]
+name = "caix-cli"
+default-run = "caix"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "caix"
+path = "src/main.rs"
+
+[dependencies]
+caix-core = { path = "../caix-core" }
+caix-pilot = { path = "../caix-pilot" }
+
+[target.'cfg(windows)'.dependencies]
+base64ct = "1.8.3"

@@ -1,0 +1,3 @@
+# Ship Windows binaries without the Visual C++ runtime DLL (a fresh Windows lacks vcruntime140.dll).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
