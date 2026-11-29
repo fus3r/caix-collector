@@ -184,7 +184,8 @@ fn help_and_dispatch_are_contributor_only() {
     assert!(!help.contains("caix-owner"));
     for command in ["enroll", "upload", "push", "watch", "tick", "health", "selftest",
         "install-agent", "uninstall", "update", "identity", "export", "connect-claude",
-        "disconnect-claude", "scan", "doctor", "hook", "record", "import-usage"] {
+        "disconnect-claude", "connect-antigravity", "disconnect-antigravity", "scan", "doctor", "hook", "record",
+        "import-usage"] {
         assert!(help.lines().any(|line| line.split_whitespace().nth(1) == Some(command)), "{command}");
     }
     for command in ["build", "status", "pool", "verify", "purge", "owner-dashboard", "owner-sync",
@@ -622,7 +623,8 @@ printf '{"deleted":2}'
     fs::write(f.0.join("reachable"), b"").unwrap();
     let success = run(&["leave", "--yes"]);
     assert!(success.status.success(), "{}", String::from_utf8_lossy(&success.stderr));
-    assert!(String::from_utf8_lossy(&success.stderr).contains("could not restore the Claude status line"));
+    let stderr = String::from_utf8_lossy(&success.stderr);
+    assert!(stderr.contains("could not restore a status line") && stderr.contains("Claude statusLine changed"), "{stderr}");
     assert_eq!(fs::read_to_string(settings).unwrap(), edited);
     assert!(String::from_utf8(success.stdout).unwrap().contains("Published aggregates stay"));
     let request = wire::unwrap_wire(&fs::read(f.0.join("leave-request")).unwrap()).unwrap();

@@ -53,6 +53,10 @@ pub(crate) fn claude_settings(config: &PlatformConfig) -> PathBuf {
     config.claude_dirs().remove(0).join("settings.json")
 }
 
+pub(crate) fn antigravity_settings(config: &PlatformConfig) -> PathBuf {
+    config.home.join(".gemini").join("antigravity-cli").join("settings.json")
+}
+
 pub(crate) fn run(command: &str, config: &PlatformConfig, args: &mut Args) -> Result<()> {
     use pilot::inbox;
     match command {
@@ -132,24 +136,37 @@ pub(crate) fn run(command: &str, config: &PlatformConfig, args: &mut Args) -> Re
             print(&pilot::install_identity(&pilot::key_dir(config))?)?;
             Ok(())
         }
-        "connect-claude" | "disconnect-claude" => {
+        "connect-claude" | "disconnect-claude" | "connect-antigravity" | "disconnect-antigravity" => {
+            use pilot::status_line::{self, ANTIGRAVITY, CLAUDE};
             end(args)?;
             let config = inbox::enrolled_config(config)?;
-            if !config.provider_scope.includes(Provider::Claude) {
-                return Err("Claude is outside this installation's provider scope".into());
+            let (provider, tool, settings) = if command.ends_with("-claude") {
+                (Provider::Claude, &CLAUDE, claude_settings(&config))
+            } else {
+                (Provider::Antigravity, &ANTIGRAVITY, antigravity_settings(&config))
+            };
+            if !config.provider_scope.includes(provider) {
+                return Err(format!("{} is outside this installation's provider scope", tool.name).into());
             }
             let executable = std::env::current_exe()?;
-            let settings = claude_settings(&config);
-            if command == "connect-claude" {
-                pilot::claude::connect(&settings, &executable, config.data_dir.as_deref(), |command| {
+            if command.starts_with("connect-") {
+                // Warden already relays Antigravity readings; wrapping its command would make the two
+                // tools take turns rewriting the same setting.
+                if provider == Provider::Antigravity
+                    && status_line::existing_command(&settings).is_some_and(|command| command.contains("WardenBridge"))
+                {
+                    print("Antigravity readings already come from Warden; its status line is unchanged.")?;
+                    return Ok(());
+                }
+                status_line::connect(tool, &settings, &executable, config.data_dir.as_deref(), |command| {
                     Chain::parse(command)?;
                     Ok(())
                 })?;
                 inbox::enable_status_hook(&config)?;
-                print("Connected Claude status line and saved a backup.")?;
+                print(&format!("Connected {} status line and saved a backup.", tool.name))?;
             } else {
-                pilot::claude::disconnect(&settings, &executable, config.data_dir.as_deref())?;
-                print("Restored the previous Claude status line.")?;
+                status_line::disconnect(tool, &settings, &executable, config.data_dir.as_deref())?;
+                print(&format!("Restored the previous {} status line.", tool.name))?;
             }
             Ok(())
         }

@@ -1,6 +1,6 @@
 # CAIX privacy notice
 
-You can use CAIX locally without an account, email or invitation. It works with Claude Code, Codex or both. Joining the Allowance Index panel requires an invitation. [Request an invite](https://allowanceindex.tech/join/)
+You can use CAIX locally without an account, email or invitation. It works with Claude Code, Codex and the Antigravity CLI. Joining the Allowance Index panel requires an invitation. [Request an invite](https://allowanceindex.tech/join/)
 
 ## What CAIX reads
 
@@ -10,7 +10,7 @@ Claude Code, Codex and Antigravity keep usage numbers in the same session files 
 
 The installer downloads and verifies the programs, then shows your local report and a preview of the data that joining would share. With an invitation, it asks once whether to join. Installing without an invitation, choosing no, giving no answer or running without an interactive terminal leaves a fresh install local-only. If you provided an invitation and did not join, CAIX saves it on your device for `caix join`. After the download, local-only CAIX stays offline and runs no background jobs. The download host sees the usual HTTPS connection metadata.
 
-After you choose yes, CAIX registers its installation key using your invitation. It sets up collection from that point, connects the Claude Code status line when supported, and checks for signed updates. It reads the session files described above and the quota readings saved from status lines. Collection spends no provider quota.
+After you choose yes, CAIX registers its installation key using your invitation. It sets up collection from that point, connects the Claude Code and Antigravity CLI status lines when they are installed, and checks for signed updates. It backs up their settings first and restores them when you leave or uninstall. It reads the session files described above and the quota readings saved from status lines. Collection spends no provider quota.
 
 ## What joining sends
 

@@ -1,0 +1,148 @@
+name: Release build
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    strategy:
+      matrix:
+        include:
+          - os: macos-latest
+            platform: macos-aarch64
+            target: aarch64-apple-darwin
+          - os: macos-latest
+            platform: macos-x86_64
+            target: x86_64-apple-darwin
+          - os: ubuntu-latest
+            platform: linux-x86_64
+            target: x86_64-unknown-linux-musl
+          - os: windows-latest
+            platform: windows-x86_64
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    env:
+      PLATFORM: ${{ matrix.platform }}
+      TARGET: ${{ matrix.target }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # actions/checkout v4.2.2
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - if: runner.os == 'Linux'
+        run: sudo apt-get install -y musl-tools
+      - name: Build the executables
+        run: |
+          rustup target add "$TARGET"
+          workspace=$(pwd -P)
+          cargo_home=${CARGO_HOME:-"$HOME/.cargo"}
+          flags=()
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            # Environment rustflags replace the target rustflags in .cargo/config.toml.
+            flags=(-C target-feature=+crt-static)
+            for form in -aw -am; do
+              flags+=(
+                "--remap-path-prefix=$(cygpath "$form" "$workspace")=."
+                "--remap-path-prefix=$(cygpath "$form" "$cargo_home")=.cargo"
+              )
+            done
+            export MSYS2_ENV_CONV_EXCL=CARGO_ENCODED_RUSTFLAGS
+          else
+            flags=(
+              "--remap-path-prefix=$workspace=."
+              "--remap-path-prefix=$cargo_home=.cargo"
+            )
+          fi
+          # Preserve each flag as one argument, even when a prefix contains spaces.
+          export CARGO_ENCODED_RUSTFLAGS=$(IFS=$'\x1f'; printf '%s' "${flags[*]}")
+          mkdir dist
+          if [[ "$PLATFORM" == windows-* ]]; then
+            cargo build --locked --release -j 2 -p caix-cli --target "$TARGET" --bin caix --bin caix-tick
+            cp "target/$TARGET/release/caix.exe" "dist/caix-$PLATFORM.exe"
+            cp "target/$TARGET/release/caix-tick.exe" "dist/caix-tick-$PLATFORM.exe"
+            # A fresh Windows has no Visual C++ runtime: refuse binaries that import it.
+            if grep -a -i -q 'vcruntime140' dist/caix-*.exe; then echo "Windows binary imports VCRUNTIME140" >&2; exit 1; fi
+          else
+            cargo build --locked --release -j 2 -p caix-cli --target "$TARGET" --bin caix
+            cp "target/$TARGET/release/caix" "dist/caix-$PLATFORM"
+          fi
+      - name: Smoke-test the final caix executable
+        run: |
+          binary="dist/caix-$PLATFORM"
+          run=()
+          case "$PLATFORM" in
+            windows-*) binary+=.exe ;;
+            macos-*)
+              # The linker leaves the x86_64 executable unsigned.
+              if [[ "$PLATFORM" == macos-x86_64 ]]; then
+                codesign --force --sign - "$binary"
+              fi
+              codesign --verify --strict "$binary"
+              if [[ "$PLATFORM" == macos-x86_64 && "$(uname -m)" == arm64 ]]; then
+                if ! /usr/bin/arch -x86_64 /usr/bin/true 2>/dev/null; then
+                  echo '::notice::Skipping macOS x86_64 runtime checks because Rosetta is unavailable'
+                  exit 0
+                fi
+                run=(/usr/bin/arch -x86_64)
+              fi
+              ;;
+          esac
+          version=$(tr -d '\r' < Cargo.toml | sed -n '/^\[workspace\.package\]$/,/^\[/s/^version = "\(.*\)"$/\1/p')
+          test -n "$version"
+          test "$GITHUB_REF_TYPE" != tag || test "$GITHUB_REF_NAME" = "v$version"
+          "${run[@]}" "$binary" --help > /dev/null
+          reported=$("${run[@]}" "$binary" --version | tr -d '\r')
+          test "$reported" = "caix $version"
+          output=$("${run[@]}" "$binary" selftest | tr -d '\r')
+          printf '%s\n' "$output"
+          expected=$(tr -d '\r\n' < .github/selftest.sha256)
+          test "$output" = "$expected"
+      - name: Smoke-test the Windows task launcher
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 1
+        run: |
+          $dir = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "caix-smoke-$PID")).FullName
+          try {
+            $launcher = Join-Path $dir 'caix-tick.exe'
+            $data = Join-Path $dir 'data'
+            Copy-Item "dist/caix-$env:PLATFORM.exe" (Join-Path $dir 'caix.exe')
+            Copy-Item "dist/caix-tick-$env:PLATFORM.exe" $launcher
+            $env:ALLOWANCE_INDEX_HOME = Join-Path $dir 'default-data'
+            $tick = Start-Process -FilePath $launcher -ArgumentList "--data-dir `"$data`"" -Wait -PassThru
+            if ($tick.ExitCode -ne 0) { throw "caix-tick exited with code $($tick.ExitCode)" }
+            if (!(Test-Path -LiteralPath (Join-Path $data 'inbox/lock') -PathType Leaf)) {
+              throw 'caix-tick did not create the inbox lock'
+            }
+          } finally {
+            Remove-Item -LiteralPath $dir -Recurse -Force
+          }
+      - name: Hash the executables
+        run: |
+          cd dist
+          if [[ "$PLATFORM" == macos-* ]]; then
+            shasum -a 256 caix-* > SHA256SUMS
+          else
+            sha256sum caix-* > SHA256SUMS
+          fi
+      # Anyone can check a downloaded binary with: gh attestation verify FILE --repo fus3r/caix-collector
+      # actions/attest-build-provenance v4.2.2
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-path: dist/caix-*
+      # actions/upload-artifact v4.6.2
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: caix-${{ matrix.platform }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30

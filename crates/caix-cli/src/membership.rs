@@ -28,6 +28,11 @@ pub(crate) fn confirm_join(config: &PlatformConfig) -> Result<bool> {
     confirm(JOIN_PROMPT)
 }
 
+/// The Antigravity CLI keeps its settings here; the status line only runs in the CLI.
+fn antigravity_available(config: &PlatformConfig) -> bool {
+    pilot::antigravity_settings(config).parent().is_some_and(Path::is_dir)
+}
+
 fn claude_available(config: &PlatformConfig) -> bool {
     let names: &[&str] = if cfg!(windows) { &["claude.exe", "claude.cmd", "claude.bat", "claude.ps1"] } else { &["claude"] };
     names.iter().any(|name| chain::resolve(Path::new(name)).is_some()
@@ -62,6 +67,9 @@ pub(crate) fn join(config: &PlatformConfig, args: &mut Args) -> Result<()> {
     if claude_available(config) && let Err(err) = pilot::run("connect-claude", config, args) {
         eprintln!("caix: could not connect the Claude Code status line: {err}");
     }
+    if antigravity_available(config) && let Err(err) = pilot::run("connect-antigravity", config, args) {
+        eprintln!("caix: could not connect the Antigravity status line: {err}");
+    }
     agent::install(config, &std::env::current_exe()?)?;
     inbox::finish_join(config)?;
     kit::tick(config, true)
@@ -80,8 +88,8 @@ pub(crate) fn leave(config: &PlatformConfig, args: &mut Args) -> Result<()> {
     }
     let deleted = inbox::leave(config)?;
     let jobs = agent::remove(config);
-    if let Err(err) = kit::restore_claude(config, args) {
-        eprintln!("caix: could not restore the Claude status line: {err}");
+    if let Err(err) = kit::restore_status_lines(config, args) {
+        eprintln!("caix: could not restore a status line: {err}");
     }
     let erasure = inbox::erase_local(config);
     print(&format!("The inbox revoked this installation's key and deleted {deleted} envelope copies."))?;

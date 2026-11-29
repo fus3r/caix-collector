@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "caix-cli"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "base64ct",
  "caix-core",
@@ -28,14 +28,14 @@ dependencies = [
 
 [[package]]
 name = "caix-core"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "ruzstd",
 ]
 
 [[package]]
 name = "caix-pilot"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "base64ct",
  "caix-core",

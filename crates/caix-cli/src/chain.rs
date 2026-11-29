@@ -12,7 +12,10 @@ pub(crate) struct Chain {
 }
 
 fn words(command: &str) -> Result<Vec<String>, &'static str> {
-    if command.chars().any(|c| "|&;<>\u{0060}$(){}*?[]!#~^%".contains(c) || (c.is_control() && c != '\t')) {
+    // A leading, unquoted `~/` names the home directory (`expand_home`); `~` anywhere else is refused.
+    let body = command.trim_start();
+    let checked = if body.starts_with("~/") || (cfg!(windows) && body.starts_with("~\\")) { &body[1..] } else { command };
+    if checked.chars().any(|c| "|&;<>\u{0060}$(){}*?[]!#~^%".contains(c) || (c.is_control() && c != '\t')) {
         return Err(INVALID);
     }
     let mut args = Vec::new();
@@ -66,6 +69,16 @@ fn forbidden(name: &str) -> bool {
         || name.starts_with("python")
 }
 
+/// Expand a leading `~/` to the home directory, as the Antigravity CLI does for its status-line
+/// command. Any other word is used as written.
+fn expand_home(word: &str) -> PathBuf {
+    let rest = word.strip_prefix("~/").or_else(|| word.strip_prefix("~\\").filter(|_| cfg!(windows)));
+    match (rest, std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })) {
+        (Some(rest), Some(home)) if !home.is_empty() => PathBuf::from(home).join(rest),
+        _ => PathBuf::from(word),
+    }
+}
+
 pub(crate) fn resolve(path: &Path) -> Option<PathBuf> {
     let has_path = path.components().count() > 1 || path.is_absolute();
     let candidates = if has_path {
@@ -98,7 +111,7 @@ impl Chain {
         if forbidden(&stem(&args[0])) || args.iter().skip(1).any(|arg| provider(&stem(arg))) {
             return Err(INVALID);
         }
-        let executable = resolve(Path::new(&args.remove(0))).ok_or("Chained executable was not found")?;
+        let executable = resolve(&expand_home(&args.remove(0))).ok_or("Chained executable was not found")?;
         let name = executable.file_name().and_then(|name| name.to_str()).ok_or(INVALID)?;
         if forbidden(&stem(name)) || (cfg!(windows) && !name.to_ascii_lowercase().ends_with(".exe"))
             || std::env::current_exe().is_ok_and(|current| current == executable) {
@@ -140,6 +153,17 @@ impl Chain {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn home_prefix_is_allowed_only_at_the_start() {
+        assert_eq!(words("~/bin/line --compact").unwrap(), ["~/bin/line", "--compact"]);
+        for command in ["'~/bin/line'", "line ~/x", "~user/line", "~", "a~/b"] {
+            assert!(words(command).is_err(), "{command}");
+        }
+        let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap();
+        assert_eq!(expand_home("~/bin/line"), PathBuf::from(home).join("bin/line"));
+        assert_eq!(expand_home("bin/~/line"), PathBuf::from("bin/~/line"));
+    }
+
     #[test]
     fn disallows_shells_wrappers_and_embedded_metacharacters() {
         for command in ["", "sh -c x", "C:\\bin\\cmd.exe /c hi", "claude", "codex.exe", "agy.cmd",

@@ -6,7 +6,7 @@ install_caix() (
     export LC_ALL=C
     version='CAIX_VERSION_PLACEHOLDER'
 
-    printf '%s\n' 'No account, no email. Works with Codex alone (CLI or the ChatGPT desktop app); Claude Code is optional.'
+    printf '%s\n' 'No account, no email. Works with Claude Code, Codex and the Antigravity CLI.'
 
     die() { printf 'caix: %s\n' "$*" >&2; exit 1; }
 
@@ -93,6 +93,9 @@ install_caix() (
     esac
     if command -v claude >/dev/null 2>&1 || [ -x "$HOME/.local/bin/claude" ]; then
         "$binary" connect-claude || printf '%s\n' 'CAIX could not connect the Claude Code status line.' >&2
+    fi
+    if [ -d "$HOME/.gemini/antigravity-cli" ]; then
+        "$binary" connect-antigravity || printf '%s\n' 'CAIX could not connect the Antigravity status line.' >&2
     fi
     "$binary" install-agent
     "$binary" tick --report

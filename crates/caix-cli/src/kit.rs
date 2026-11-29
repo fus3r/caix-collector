@@ -42,14 +42,22 @@ pub(crate) fn tick(config: &PlatformConfig, show_report: bool) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn restore_claude(config: &PlatformConfig, args: &mut Args) -> Result<()> {
+/// Restore every status line this installation connected. Both are tried even if one fails.
+pub(crate) fn restore_status_lines(config: &PlatformConfig, args: &mut Args) -> Result<()> {
+    use caix_core::contracts::Provider;
     let collection = inbox::enrolled_config(config)?;
-    if collection.provider_scope.includes(caix_core::contracts::Provider::Claude)
-        && caix_pilot::claude::has_backup(&pilot::claude_settings(&collection), config.data_dir.as_deref())
-    {
-        pilot::run("disconnect-claude", config, args)?;
-    }
-    Ok(())
+    let mut restore = |provider, settings: std::path::PathBuf, command| {
+        if collection.provider_scope.includes(provider)
+            && caix_pilot::status_line::has_backup(&settings, config.data_dir.as_deref())
+        {
+            pilot::run(command, config, args)
+        } else {
+            Ok(())
+        }
+    };
+    let claude = restore(Provider::Claude, pilot::claude_settings(&collection), "disconnect-claude");
+    let antigravity = restore(Provider::Antigravity, pilot::antigravity_settings(&collection), "disconnect-antigravity");
+    claude.and(antigravity)
 }
 
 pub fn run(command: &str, config: &PlatformConfig, args: &mut Args) -> Result<()> {
@@ -77,7 +85,7 @@ pub fn run(command: &str, config: &PlatformConfig, args: &mut Args) -> Result<()
             let enrolled = inbox::is_enrolled(config)?;
             let deferred = !enrolled && inbox::saved_invite(config).is_ok();
             agent::remove(config)?;
-            restore_claude(config, args)?;
+            restore_status_lines(config, args)?;
             let fingerprint = inbox::stop(config)?;
             if config.data_dir.is_some() || deferred {
                 print("Local enrollment or invitation, pending uploads, numeric history and signing key removed.")?;

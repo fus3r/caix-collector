@@ -253,6 +253,7 @@ fn tampered_signature_and_in_range_change_fail_verification() {
     assert!(load_export(&path).unwrap_err().to_string().contains("Invalid export JSON"));
 }
 
+
 #[test]
 fn signed_export_under_frozen_methods_preserves_its_provenance() {
     // SHA-256 of the METHODS.md used by the v0.2.0 client.
@@ -377,11 +378,11 @@ fn previous_client_exports_with_the_current_methods_still_verify() {
     let keys = root.path().join("keys");
     let path = root.path().join("previous.json");
     let current = write_export_v03(&path, &[window(day("2026-11-05"))], &options(&keys), false).unwrap();
-    assert_eq!(current.client_version, "0.3.8");
+    assert_eq!(current.client_version, "0.3.9");
     let mut payload = json::parse(&fs::read(&path).unwrap()).unwrap();
-    replace(&mut payload, "client_version", "0.3.7".into());
+    replace(&mut payload, "client_version", "0.3.8".into());
     let previous = verify(sign_fixture(payload, &keys)).unwrap();
-    assert_eq!(previous.client_version, "0.3.7");
+    assert_eq!(previous.client_version, "0.3.8");
     assert!(!previous.uses_older_methods());
     assert_eq!(previous.windows, current.windows);
 }

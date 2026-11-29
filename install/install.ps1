@@ -2,7 +2,7 @@ param([Parameter()][string]$Invite)
 
 & {
     param([string]$Invite)
-    Write-Output 'No account, no email. Works with Codex alone (CLI or the ChatGPT desktop app); Claude Code is optional.'
+    Write-Output 'No account, no email. Works with Claude Code, Codex and the Antigravity CLI.'
     $ErrorActionPreference = 'Stop'
     if ($Invite -and $Invite -cnotmatch '\A[0-9a-f]{64}\z') { throw 'Invalid invitation token.' }
     if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64' -and $env:PROCESSOR_ARCHITEW6432 -ne 'AMD64') {
@@ -161,6 +161,10 @@ public static extern bool MoveFileEx(string source, string destination, int flag
             (Test-Path -LiteralPath (Join-Path $env:USERPROFILE '.local\bin\claude.exe'))) {
             & $Caix connect-claude
             if ($LASTEXITCODE -ne 0) { Write-Warning 'CAIX could not connect the Claude Code status line.' }
+        }
+        if (Test-Path -LiteralPath (Join-Path $env:USERPROFILE '.gemini\antigravity-cli') -PathType Container) {
+            & $Caix connect-antigravity
+            if ($LASTEXITCODE -ne 0) { Write-Warning 'CAIX could not connect the Antigravity status line.' }
         }
         Invoke-Caix install-agent
         if ($Bin -notin ($env:Path -split ';')) { $env:Path += ";$Bin" }

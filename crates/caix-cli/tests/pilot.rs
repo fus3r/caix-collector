@@ -75,6 +75,80 @@ fn canonical(path: &Path) -> String {
     caix_pilot::canonical_json(&fs::read(path).unwrap()).unwrap()
 }
 
+impl Home {
+    fn antigravity_dir(&self) -> PathBuf {
+        self.0.join(".gemini/antigravity-cli")
+    }
+}
+
+#[test]
+fn antigravity_keeps_its_built_in_line_and_restores_settings() {
+    let home = Home::create();
+    let dir = home.antigravity_dir();
+    fs::create_dir_all(&dir).unwrap();
+    let (settings, backup) = (dir.join("settings.json"), dir.join("settings.allowance-index-backup.json"));
+    let original = br#"{"theme":"dark","model":"auto"}"#;
+    fs::write(&settings, original).unwrap();
+    assert!(success(home.run(&["connect-antigravity"])).contains("Connected Antigravity status line"));
+    let wired = canonical(&settings);
+    assert!(wired.contains("hook agy-status") && wired.contains(r#""stack_with_default":true"#), "{wired}");
+    assert!(wired.contains(r#""theme":"dark""#), "{wired}");
+    assert_eq!(fs::read(&backup).unwrap(), original);
+    refusal(home.run(&["connect-antigravity"]), "Antigravity status-line backup already exists");
+    // The Claude Code settings are untouched.
+    assert!(!home.settings().exists());
+    success(home.run(&["disconnect-antigravity"]));
+    assert_eq!(canonical(&settings), caix_pilot::canonical_json(original).unwrap());
+    assert!(!backup.exists());
+    refusal(home.run(&["disconnect-antigravity"]), "No Antigravity status-line backup");
+}
+
+#[test]
+fn antigravity_leaves_wardens_status_line_alone() {
+    let home = Home::create();
+    let dir = home.antigravity_dir();
+    fs::create_dir_all(&dir).unwrap();
+    let settings = dir.join("settings.json");
+    let original = br#"{"statusLine":{"type":"command","command":"'/Applications/Warden.app/Contents/Helpers/WardenBridge' agy-status"}}"#;
+    fs::write(&settings, original).unwrap();
+    assert!(success(home.run(&["connect-antigravity"])).contains("Warden"));
+    assert_eq!(fs::read(&settings).unwrap(), original);
+    assert!(!dir.join("settings.allowance-index-backup.json").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn antigravity_chains_a_home_relative_command() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = Home::create();
+    let script = home.0.join("bin/myline");
+    fs::create_dir_all(script.parent().unwrap()).unwrap();
+    fs::write(&script, "#!/bin/sh\nprintf 'mine'\n").unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let dir = home.antigravity_dir();
+    fs::create_dir_all(&dir).unwrap();
+    let settings = dir.join("settings.json");
+    // Antigravity expands a leading ~ itself and defaults `type` to "command".
+    let original = br#"{"statusLine":{"command":"~/bin/myline","padding":1}}"#;
+    fs::write(&settings, original).unwrap();
+    success(home.run(&["connect-antigravity"]));
+    let wired = canonical(&settings);
+    assert!(wired.contains("hook agy-status --chain") && wired.contains(r#""padding":1"#), "{wired}");
+    assert!(!wired.contains("stack_with_default"), "{wired}");
+    let line = home.command().args(["hook", "agy-status", "--chain", "~/bin/myline"])
+        .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+    let output = {
+        use std::io::Write;
+        let mut line = line;
+        line.stdin.take().unwrap().write_all(br#"{"quota":{"gemini-weekly":{"remaining_fraction":0.9,"reset_time":"2026-12-03T09:00:00Z"}}}"#).unwrap();
+        line.wait_with_output().unwrap()
+    };
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.stdout, b"mine");
+    success(home.run(&["disconnect-antigravity"]));
+    assert_eq!(canonical(&settings), caix_pilot::canonical_json(original).unwrap());
+}
+
 #[test]
 fn connect_missing_settings_and_restore_absent_or_null_status_line() {
     let home = Home::create();

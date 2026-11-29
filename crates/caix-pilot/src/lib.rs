@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 //! Consent-gated, signed pilot snapshots and friend inbox clients.
 
-pub mod claude;
+pub mod status_line;
 pub mod inbox;
 pub mod release;
 mod history;

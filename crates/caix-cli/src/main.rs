@@ -41,7 +41,9 @@ caix [--data-dir DIR] tick [--report]
 caix selftest
 caix export --consent [--since YYYY-MM-DD] [--out FILE] [--no-warden] [--correction]
 caix connect-claude
-caix disconnect-claude";
+caix disconnect-claude
+caix connect-antigravity
+caix disconnect-antigravity";
 
 fn provider(raw: &str) -> Result<Provider> {
     Provider::parse(raw).ok_or("Choose claude, codex or antigravity")
@@ -223,7 +225,7 @@ fn run() -> caix_pilot::Result<u8> {
     if matches!(command.to_str(), Some("--help" | "-h" | "help")) || (help_requested && matches!(
         command.to_str(),
         Some("--version" | "scan" | "doctor" | "hook" | "record" | "import-usage" | "identity"
-            | "report" | "preview" | "join" | "leave" | "export" | "connect-claude" | "disconnect-claude" | "enroll" | "upload" | "health"
+            | "report" | "preview" | "join" | "leave" | "export" | "connect-claude" | "disconnect-claude" | "connect-antigravity" | "disconnect-antigravity" | "enroll" | "upload" | "health"
             | "selftest" | "push" | "watch" | "tick" | "install-agent" | "uninstall" | "update")
     )) {
         print(HELP)?;
@@ -256,7 +258,7 @@ fn run() -> caix_pilot::Result<u8> {
         Some("hook") => return Ok(hook(&config, &mut args)?),
         Some("record") => record(&config, &mut args)?,
         Some("import-usage") => import(&config, &mut args)?,
-        Some(name @ ("identity" | "export" | "connect-claude" | "disconnect-claude"
+        Some(name @ ("identity" | "export" | "connect-claude" | "disconnect-claude" | "connect-antigravity" | "disconnect-antigravity"
             | "install-state" | "store-invite"
             | "enroll" | "upload" | "health" | "selftest")) => {
             pilot::run(name, &config, &mut args)?;
