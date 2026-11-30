@@ -183,7 +183,17 @@ impl LocalCall {
     }
 }
 
-fn claude_rows(reader: impl io::BufRead, since: f64, report: &mut Report, output: &mut Vec<claude::Revision>, errors: &mut Vec<LocalCall>) -> io::Result<()> {
+/// Claude Code draws its status line only in an interactive terminal session, whose lines carry the entrypoint
+/// `cli`. Print mode (`claude -p`), the SDKs and the desktop app record other entrypoints and never run the
+/// status-line hook. Lines without an entrypoint come from older versions and stay in the coverage check.
+fn shows_status_line(entrypoint: Value) -> bool {
+    entrypoint.bytes().is_none_or(|name| name == b"cli")
+}
+
+/// Pushes one flag to `status_line` per revision pushed to `output`: whether that call's client shows the status line.
+fn claude_rows(reader: impl io::BufRead, since: f64, report: &mut Report, output: &mut Vec<claude::Revision>,
+    status_line: &mut Vec<bool>, errors: &mut Vec<LocalCall>) -> io::Result<()>
+{
     disk::for_lines(reader, |line| {
         if line.trim_ascii().is_empty() {
             return;
@@ -192,7 +202,8 @@ fn claude_rows(reader: impl io::BufRead, since: f64, report: &mut Report, output
             report.faults[6] += 1;
             return;
         };
-        let Some([kind, at, message, error]) = row.fields([b"type", b"timestamp", b"message", b"isApiErrorMessage"]) else {
+        let Some([kind, at, message, error, entrypoint]) =
+            row.fields([b"type", b"timestamp", b"message", b"isApiErrorMessage", b"entrypoint"]) else {
             report.faults[7] += 1;
             return;
         };
@@ -216,6 +227,7 @@ fn claude_rows(reader: impl io::BufRead, since: f64, report: &mut Report, output
         });
         if let Some(revision) = claude::parse(line) {
             output.push(revision);
+            status_line.push(shows_status_line(entrypoint));
         } else if !valid {
             report.faults[7] += 1;
         }
@@ -310,6 +322,7 @@ fn snapshot_sources(config: &PlatformConfig, since: f64, now: f64, plans: &Plans
     let includes = |provider| config.provider_scope.includes(provider);
     let mut calls = Vec::new();
     let mut revisions = Vec::new();
+    let mut status_line = Vec::new();
     // Message ids logged by background subagents, whose transcripts Claude Code keeps in a `subagents` folder.
     let mut background = HashSet::new();
     let mut dirs = if includes(Provider::Claude) { config.claude_dirs() } else { Vec::new() };
@@ -336,7 +349,9 @@ fn snapshot_sources(config: &PlatformConfig, since: f64, now: f64, plans: &Plans
             }
             let first = revisions.len();
             let subagent = path.components().any(|part| part.as_os_str() == "subagents");
-            if File::open(path).and_then(|file| claude_rows(BufReader::new(file), since, &mut report, &mut revisions, &mut calls)).is_err() {
+            if File::open(path).and_then(|file| {
+                claude_rows(BufReader::new(file), since, &mut report, &mut revisions, &mut status_line, &mut calls)
+            }).is_err() {
                 report.faults[8] += 1;
             }
             if subagent {
@@ -344,20 +359,18 @@ fn snapshot_sources(config: &PlatformConfig, since: f64, now: f64, plans: &Plans
             }
         });
     }
-    let mut unique = HashSet::new();
-    for row in &revisions {
-        if row.id.is_some_and(|id| !unique.insert((id, row.call.identity(), row.total, row.output))) {
-            report.faults[3] += 1;
-        }
-    }
     // Only the main session renders Claude Code's status line, so a background subagent's calls can run for minutes
     // with no reading near them. The coverage check looks for a missing or broken status-line hook, which shows in
-    // main-session calls, so it counts those only.
-    let foreground = claude::merge(revisions.iter().copied()
-        .filter(|row| row.id.is_none_or(|id| !background.contains(&id))), Some(since));
+    // main-session calls of clients that draw the status line, so it counts those only.
+    let foreground = claude::merge(revisions.iter().zip(&status_line)
+        .filter(|&(row, &shown)| shown && row.id.is_none_or(|id| !background.contains(&id)))
+        .map(|(row, _)| *row), Some(since));
+    // The merge keeps one revision per message, so a call copied into several transcripts (a resumed or forked
+    // session, or subagents that inherit history) counts once. A duplicate is a call the merge still counts twice.
     let claude = claude::merge(revisions, Some(since));
+    let mut unique = HashSet::new();
     for call in &claude {
-        report.call(call, false, false);
+        report.call(call, !unique.insert((call.identity(), call.counts)), false);
         calls.push(LocalCall::new(Provider::Claude, call.at, *call, 0));
     }
     let (codex, unreadable) = if journal_rows.is_none() && includes(Provider::Codex) {
@@ -422,7 +435,7 @@ pub fn fixture(directory: &Path) -> io::Result<(Vec<u8>, Vec<Increment>)> {
 "#)?;
     let mut report = Report::default();
     let mut calls = Vec::new();
-    claude_rows(BufReader::new(File::open(log)?), 0.0, &mut report, &mut calls, &mut Vec::new())?;
+    claude_rows(BufReader::new(File::open(log)?), 0.0, &mut report, &mut calls, &mut Vec::new(), &mut Vec::new())?;
     let calls = claude::merge(calls, None);
     let rows: Vec<_> = [1, 2].into_iter().enumerate().flat_map(|(i, pct)| {
         status::parse_hook(format!(r#"{{"rate_limits":{{"five_hour":{{"used_percentage":{pct},"resets_at":1700000300}}}}}}"#).as_bytes(),
@@ -530,7 +543,8 @@ mod tests {
             let model = if planted == Some(2) { "unmapped-synthetic" } else { "claude-opus-4-6" };
             let mut content = format!("{{\"type\":\"assistant\",\"timestamp\":{},\"message\":{{\"id\":\"synthetic\",\"model\":\"{model}\",\"usage\":{{\"input_tokens\":5000,\"output_tokens\":200}}}}}}\n", BASE + 2);
             match planted {
-                Some(3) => content = content.repeat(2),
+                // The same call under another message id survives the merge and would count twice.
+                Some(3) => content = content.clone() + &content.replace("\"synthetic\"", "\"synthetic-copy\""),
                 Some(6) => content.push_str("{broken\n"),
                 Some(7) => content.push_str("{\"type\":\"assistant\"}\n"),
                 _ => (),
@@ -584,6 +598,68 @@ mod tests {
         let (report, _) = collect(&config, BASE as f64, (BASE + 5000) as f64, &Plans::default(), false);
         assert_eq!(report.calls, 3);
         assert_eq!(report.faults[4], 1, "{report:?}");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A Claude project with one status-line reading at `base`, under a fresh temporary home.
+    fn claude_project(name: &str, base: u64) -> (std::path::PathBuf, PlatformConfig, std::path::PathBuf) {
+        let root = std::env::temp_dir().join(format!("caix-health-{name}-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let mut config = PlatformConfig::new(OsFamily::Linux, root.clone());
+        let claude = root.join("claude");
+        config.claude_dir = Some(claude.clone());
+        config.codex_dir = Some(root.join("codex"));
+        let project = claude.join("projects").join("project");
+        fs::create_dir_all(project.join("session").join("subagents")).unwrap();
+        let raw = format!(r#"{{"rate_limits":{{"five_hour":{{"used_percentage":1,"resets_at":{}}}}}}}"#, base + 18_000);
+        let rows: Vec<_> = status::parse_hook(raw.as_bytes(), Provider::Claude, base as f64).into_iter().collect();
+        journal::append_v03(&crate::default_journal(&config), &rows).unwrap();
+        (root, config, project)
+    }
+
+    fn claude_call(id: &str, at: u64, entrypoint: Option<&str>) -> String {
+        let entrypoint = entrypoint.map_or(String::new(), |name| format!("\"entrypoint\":\"{name}\","));
+        format!(concat!("{{\"type\":\"assistant\",{}\"timestamp\":{},\"message\":{{\"id\":\"{}\",",
+            "\"model\":\"claude-opus-4-6\",\"usage\":{{\"input_tokens\":5000,\"output_tokens\":200}}}}}}\n"), entrypoint, at, id)
+    }
+
+    #[test]
+    fn copies_of_a_call_across_transcripts_count_once_and_are_not_duplicates() {
+        const BASE: u64 = 1_700_000_000;
+        let (root, config, project) = claude_project("copies", BASE);
+        let subagents = project.join("session").join("subagents");
+        let call = |id: &str, at: u64| claude_call(id, at, Some("cli"));
+        // Forked subagents start with a copy of the history they inherit: same message ids, times and usage.
+        let history = call("first", BASE + 2) + &call("second", BASE + 3);
+        fs::write(project.join("session.jsonl"), &history).unwrap();
+        fs::write(subagents.join("agent-a.jsonl"), history.clone() + &call("own-a", BASE + 4)).unwrap();
+        fs::write(subagents.join("agent-b.jsonl"), history.clone() + &history + &call("own-b", BASE + 5)).unwrap();
+        let (report, _) = collect(&config, BASE as f64, (BASE + 1000) as f64, &Plans::default(), false);
+        assert_eq!(report.calls, 4, "each call counts once");
+        assert_eq!(report.faults[3], 0, "{report:?}");
+        // A copy under another message id would count twice: that is a duplicate.
+        fs::write(subagents.join("agent-c.jsonl"), call("first-renamed", BASE + 2)).unwrap();
+        let (report, _) = collect(&config, BASE as f64, (BASE + 1000) as f64, &Plans::default(), false);
+        assert_eq!(report.calls, 5);
+        assert_eq!(report.faults[3], 1, "{report:?}");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn clients_without_a_status_line_are_outside_status_coverage() {
+        const BASE: u64 = 1_700_000_000;
+        let (root, config, project) = claude_project("entrypoints", BASE);
+        // Print mode, the SDKs and the desktop app never draw the status line, so a call 2,000 s after the only
+        // reading is not a coverage fault there. In the terminal, or with no recorded entrypoint, it is.
+        for (entrypoint, faults) in [(Some("sdk-cli"), 0), (Some("sdk-ts"), 0), (Some("claude-desktop"), 0),
+            (Some("claude-vscode"), 0), (Some("cli"), 1), (None, 1)]
+        {
+            let content = claude_call("near", BASE + 2, Some("cli")) + &claude_call("late", BASE + 2000, entrypoint);
+            fs::write(project.join("session.jsonl"), content).unwrap();
+            let (report, _) = collect(&config, BASE as f64, (BASE + 5000) as f64, &Plans::default(), false);
+            assert_eq!(report.calls, 2, "{entrypoint:?}: the call still counts as work");
+            assert_eq!(report.faults[4], faults, "{entrypoint:?}: {report:?}");
+        }
         fs::remove_dir_all(root).unwrap();
     }
 }

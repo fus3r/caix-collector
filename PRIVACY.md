@@ -4,7 +4,7 @@ You can use CAIX locally without an account, email or invitation. It works with 
 
 ## What CAIX reads
 
-Claude Code, Codex and Antigravity keep usage numbers in the same session files as your conversations, so CAIX opens those files for your local report and, if you join, for collection. It keeps only times, model names, settings such as effort, token counts and quota readings, plus session IDs that stay on your device to avoid double counting. It skips everything else without decoding it. The source is public: [caix-collector](https://github.com/fus3r/caix-collector).
+Claude Code, Codex and Antigravity keep usage numbers in the same session files as your conversations, so CAIX opens those files for your local report and, if you join, for collection. It keeps only times, model names, settings such as effort, token counts and quota readings, plus session IDs that stay on your device to avoid double counting. A health check also reads which Claude Code client made each call (terminal, script or desktop app), because only the terminal shows the status line; it is neither stored nor sent. It skips everything else without decoding it. The source is public: [caix-collector](https://github.com/fus3r/caix-collector).
 
 ## Your choice
 

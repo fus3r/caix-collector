@@ -378,11 +378,11 @@ fn previous_client_exports_with_the_current_methods_still_verify() {
     let keys = root.path().join("keys");
     let path = root.path().join("previous.json");
     let current = write_export_v03(&path, &[window(day("2026-11-05"))], &options(&keys), false).unwrap();
-    assert_eq!(current.client_version, "0.3.9");
+    assert_eq!(current.client_version, "0.3.10");
     let mut payload = json::parse(&fs::read(&path).unwrap()).unwrap();
-    replace(&mut payload, "client_version", "0.3.8".into());
+    replace(&mut payload, "client_version", "0.3.9".into());
     let previous = verify(sign_fixture(payload, &keys)).unwrap();
-    assert_eq!(previous.client_version, "0.3.8");
+    assert_eq!(previous.client_version, "0.3.9");
     assert!(!previous.uses_older_methods());
     assert_eq!(previous.windows, current.windows);
 }
