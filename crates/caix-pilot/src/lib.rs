@@ -40,7 +40,7 @@ pub fn invalid(message: impl Into<String>) -> Error {
 }
 
 // SHA-256 of METHODS.md with CRLF line endings normalized to LF.
-const METHODS_SHA256: &str = "1ea1e489f7ff4af75723f891790b03af75b6ea53597cfe1d86a383da31d40c50";
+const METHODS_SHA256: &str = "9d7d7642d197798fc29b8b166ea8f2d6bd56b9304d9c7edb32f6ef80793c24d6";
 
 pub fn methods_sha256() -> &'static str {
     METHODS_SHA256

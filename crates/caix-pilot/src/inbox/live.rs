@@ -96,6 +96,13 @@ fn push_data(config: &PlatformConfig, root: &Path, sources: Sources, now: u64,
             let mut since = now as f64;
             let mut context = Vec::new();
             for mut row in fresh.iter().copied() {
+                if let Some(previous) = cursor.latest.get(&(row.provider, row.kind)).copied() {
+                    // A reading below the last paired one before its reset is stale, such as a status line redrawn
+                    // by an idle session. It neither starts an interval nor moves the cursor (`segments::current`).
+                    if previous.at < row.at && caix_core::segments::falls(&previous, &row) {
+                        continue;
+                    }
+                }
                 since = since.min(row.at);
                 if let Some(previous) = cursor.latest.get(&(row.provider, row.kind)).copied() {
                     if previous.at < row.at {
@@ -360,6 +367,41 @@ mod tests {
         assert_eq!(received.iter().collect::<HashSet<_>>().len(), 3);
         assert_eq!(windows.len(), 1, "push and tick keep one pseudonym across the window");
         assert_eq!(latency::summary(&root, BASE + 86_400), Some([1, 1]));
+    }
+
+    #[test]
+    fn a_stale_reading_moves_neither_the_push_cursor_nor_the_meter() {
+        let temp = TempDir::new(&std::env::temp_dir(), "caix-push-stale").unwrap();
+        let (config, root) = installation(temp.path(), "claude");
+        let mut deltas = Vec::new();
+        let mut receive = |_: &str, bytes: &[u8]| {
+            let envelope = verified(bytes)?.envelope;
+            if envelope.kind == Kind::Events {
+                wire::event_rows(envelope.payload, |row| {
+                    let (cell, _) = interval_fields(row).unwrap();
+                    deltas.push(row[cell.len() + 48]);
+                    Ok(())
+                })?;
+            }
+            Ok(())
+        };
+        let fast = |n, send: &mut dyn FnMut(&str, &[u8]) -> Result<()>| {
+            push_data(&config, &root, Sources::observe(&config), BASE + n, || BASE + n, send).unwrap();
+        };
+        add_reading(&config, 1, 1.0);
+        add_reading(&config, 3, 3.0);
+        fast(4, &mut receive);
+        let before = fs::read_to_string(root.join(CURSOR)).unwrap();
+        // An idle session redraws the 1% it last saw.
+        add_reading(&config, 5, 1.0);
+        fast(6, &mut |_, _| panic!("a stale reading sent an interval"));
+        let after = fs::read_to_string(root.join(CURSOR)).unwrap();
+        assert_eq!(before.lines().skip(1).collect::<Vec<_>>(), after.lines().skip(1).collect::<Vec<_>>(),
+            "only the journal offset moves");
+        add_reading(&config, 7, 4.0);
+        fast(8, &mut receive);
+        tick_data(&config, &root, BASE + 9, || BASE + 9, &mut receive).unwrap();
+        assert_eq!(deltas, [2, 1], "1% to 3% and 3% to 4%; the tick finds the same intervals");
     }
 
     #[test]

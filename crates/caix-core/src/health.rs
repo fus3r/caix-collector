@@ -4,7 +4,7 @@ use crate::increments::{self, CodexPairing, Increment, IncrementWork};
 use crate::json::Value;
 use crate::pricing::Model;
 use crate::platform::{PlatformConfig, ProviderScope};
-use crate::{antigravity, claude, codex_timeline, disk, journal, status, time};
+use crate::{antigravity, claude, codex_timeline, disk, journal, segments, status, time};
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, BufReader};
@@ -66,51 +66,17 @@ const WEEKLY_CADENCE_TOLERANCE: f64 = 7200.0;
 // A status line is emitted per turn, so several API calls can share one update.
 const CLAUDE_STATUS_GRACE: f64 = 300.0;
 
-/// Within one provider, window kind and reset epoch, count a dip below the earlier
-/// maximum if no reading in the next ten minutes reaches that maximum minus one
-/// point. Wait for the ten-minute observation period before counting an unresolved
-/// dip. Count a sustained dip once, and rearm after recovery.
-fn meter_monotonic(rows: &[ReadingJournalRecord], now: f64) -> u64 {
-    const RECOVERY_SECONDS: f64 = 600.0;
-    let mut windows = BTreeMap::<_, Vec<_>>::new();
-    for row in rows {
-        if let Some(reset) = row.reset.filter(|&reset| row.at < reset) {
-            windows.entry((row.provider, row.kind, reset.to_bits())).or_default().push(row);
-        }
-    }
-
-    let mut faults = 0;
-    for window in windows.values_mut() {
-        // Journal dedup orders rows by source (account polls last), not by time.
-        window.sort_by(|a, b| a.at.total_cmp(&b.at));
-        let mut peak = window[0];
-        let mut dip = None;
-        for &row in &window[1..] {
-            if let Some(start) = dip {
-                let recovered = row.used_percent >= peak.used_percent - 1.0;
-                if recovered {
-                    faults += u64::from(row.at - start > RECOVERY_SECONDS);
-                    dip = None;
-                }
-            } else if row.at > peak.at && row.used_percent < peak.used_percent {
-                dip = Some(row.at);
-            }
-            if row.used_percent >= peak.used_percent {
-                peak = row;
-            }
-        }
-        faults += u64::from(dip.is_some_and(|start| now - start >= RECOVERY_SECONDS));
-    }
-    faults
-}
+/// Earlier readings that set where each meter stands at the start of a window: a weekly period plus a day.
+const SEGMENT_CONTEXT_SECONDS: f64 = 8.0 * 86_400.0;
 
 impl Report {
-    fn meters(&mut self, rows: &[ReadingJournalRecord], now: f64) {
+    /// `context` holds the readings before the window, which only place the meters (`segments::decreases`).
+    fn meters(&mut self, rows: &[ReadingJournalRecord], context: &[ReadingJournalRecord]) {
         self.readings = rows.len() as u64;
         let mut latest = BTreeMap::new();
         let mut rows = rows.to_vec();
         rows.sort_by(|a, b| a.at.total_cmp(&b.at));
-        self.faults[0] += meter_monotonic(&rows, now);
+        self.faults[0] += segments::decreases(&rows, context);
         for row in rows {
             let previous = latest.insert((row.provider, row.kind), row);
             let duration = row.kind.minutes().map(|minutes| f64::from(minutes) * 60.0);
@@ -234,14 +200,14 @@ fn claude_rows(reader: impl io::BufRead, since: f64, report: &mut Report, output
     })
 }
 
-fn readings(path: &Path, since: f64, report: &mut Report) -> Vec<ReadingJournalRecord> {
-    let mut rows = Vec::new();
+/// Journal readings from `since`, and those of the preceding `SEGMENT_CONTEXT_SECONDS` as context.
+fn readings(path: &Path, since: f64, report: &mut Report, rows: &mut Vec<ReadingJournalRecord>, context: &mut Vec<ReadingJournalRecord>) {
     let file = match File::open(path) {
         Ok(file) => file,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return rows,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return,
         Err(_) => {
             report.faults[8] += 1;
-            return rows;
+            return;
         }
     };
     if disk::for_lines(BufReader::new(file), |raw| {
@@ -251,7 +217,9 @@ fn readings(path: &Path, since: f64, report: &mut Report) -> Vec<ReadingJournalR
         match Value::parse(raw) {
             None => report.faults[6] += 1,
             Some(row) => match journal::read_record(row, false) {
-                Some(row) if row.at >= since && report.providers.includes(row.provider) => rows.push(row),
+                Some(row) if !report.providers.includes(row.provider) => (),
+                Some(row) if row.at >= since => rows.push(row),
+                Some(row) if row.at >= since - SEGMENT_CONTEXT_SECONDS => context.push(row),
                 Some(_) => (),
                 None => report.faults[7] += 1,
             },
@@ -259,7 +227,6 @@ fn readings(path: &Path, since: f64, report: &mut Report) -> Vec<ReadingJournalR
     }).is_err() {
         report.faults[8] += 1;
     }
-    rows
 }
 
 pub fn collect(config: &PlatformConfig, since: f64, now: f64, plans: &Plans, events: bool) -> (Report, Vec<Increment>) {
@@ -399,30 +366,36 @@ fn snapshot_sources(config: &PlatformConfig, since: f64, now: f64, plans: &Plans
         report.call(call, false, false);
         calls.push(LocalCall::new(Provider::Antigravity, call.at, *call, 0));
     }
-    let mut rows = journal_rows.unwrap_or_else(|| {
+    // The incremental push passes the last paired reading of each meter as its context instead.
+    let (mut rows, context) = journal_rows.map_or_else(|| {
+        let (mut rows, mut context) = (Vec::new(), Vec::new());
         let native = crate::default_journal(config);
         let legacy = config.legacy_data_dir().join("usage-readings.jsonl");
-        let mut rows = readings(&native, since, &mut report);
+        readings(&native, since, &mut report, &mut rows, &mut context);
         if config.data_dir.is_none() && config.provider_scope == ProviderScope::default() && legacy != native {
-            rows.extend(readings(&legacy, since, &mut report));
+            readings(&legacy, since, &mut report, &mut rows, &mut context);
         }
-        rows
-    });
+        (rows, journal::dedup(context))
+    }, |rows| (rows, Vec::new()));
     report.coverage(&rows, &foreground, now);
     rows = journal::dedup(rows);
     let mut meters = rows.clone();
     meters.extend(codex.meters.iter().filter(|row| row.own_call).filter_map(|row| {
         ReadingJournalRecord::new(Provider::Codex, WindowKind::SevenDay, row.start, row.meter.pct, row.meter.reset, ReadingSource::LocalLog)
     }));
-    report.meters(&meters, now);
+    report.meters(&meters, &context);
 
     let mut projected = Vec::new();
     if events {
+        // Pair only readings of a monotone segment. The earlier readings place each segment, so a window cannot
+        // start from a stale reading either.
+        let paired: Vec<_> = segments::current(&[context.as_slice(), &rows].concat()).into_iter()
+            .filter(|row| row.at >= since).collect();
         let work = claude.iter().map(IncrementWork::from).collect::<Vec<_>>();
-        projected.extend(increments::claude_increments("", &rows, &work, plans).increments);
+        projected.extend(increments::claude_increments("", &paired, &work, plans).increments);
         let timeline = increments::timeline_from(&codex, unreadable);
         projected.extend(increments::codex_timeline_increments("", &timeline, CodexPairing::CallStart).increments);
-        projected.extend(increments::antigravity_increments(&rows, &antigravity, plans).increments);
+        projected.extend(increments::antigravity_increments(&paired, &antigravity, plans).increments);
     }
     rows.extend(codex_readings(&codex.meters));
     (report, projected, calls, journal::dedup(rows))
@@ -456,21 +429,24 @@ mod tests {
     use super::*;
     use crate::platform::OsFamily;
 
-    fn monotonic_faults(samples: &[(f64, f64, f64)], now: f64) -> u64 {
+    fn monotonic_faults(samples: &[(f64, f64, f64)]) -> u64 {
         let rows: Vec<_> = samples.iter().map(|&(at, pct, reset)| {
             ReadingJournalRecord::new(Provider::Claude, WindowKind::FiveHour,
                 at, pct, Some(reset), ReadingSource::StatusLine).unwrap()
         }).collect();
         let mut report = Report::default();
-        report.meters(&rows, now);
+        report.meters(&rows, &[]);
         report.faults[0]
     }
 
     #[test]
-    fn transient_stale_snapshots_recover_within_ten_minutes() {
-        for dip in [19.0, 14.0] {
-            assert_eq!(monotonic_faults(&[(1.0, 20.0, 2000.0), (2.0, dip, 2000.0),
-                (602.0, 19.0, 2000.0)], 1000.0), 0);
+    fn stale_snapshots_repeat_earlier_values_and_do_not_count() {
+        for stale in [19.0, 14.0] {
+            assert_eq!(monotonic_faults(&[(0.0, stale, 2000.0), (1.0, 20.0, 2000.0), (2.0, stale, 2000.0),
+                (602.0, 19.0, 2000.0)]), 0);
+            // Nor does a gap before the next reading.
+            assert_eq!(monotonic_faults(&[(0.0, stale, 2000.0), (1.0, 20.0, 2000.0), (2.0, stale, 2000.0),
+                (1900.0, 20.0, 2000.0)]), 0);
         }
     }
 
@@ -478,30 +454,63 @@ mod tests {
     fn readings_out_of_time_order_are_judged_in_time_order() {
         // A later poll listed before earlier status-line readings is not a drop.
         assert_eq!(monotonic_faults(&[(900.0, 30.0, 2000.0), (1.0, 20.0, 2000.0),
-            (2.0, 21.0, 2000.0), (3.0, 22.0, 2000.0)], 1500.0), 0);
-        // The same persistent drop is found whatever order the rows arrive in.
+            (2.0, 21.0, 2000.0), (3.0, 22.0, 2000.0)]), 0);
+        // The same drop is found whatever order the rows arrive in.
         assert_eq!(monotonic_faults(&[(603.0, 20.0, 2000.0), (602.0, 13.0, 2000.0),
-            (2.0, 12.0, 2000.0), (1.0, 20.0, 2000.0)], 1000.0), 1);
+            (2.0, 12.0, 2000.0), (1.0, 20.0, 2000.0)]), 1);
     }
 
     #[test]
-    fn sustained_drop_counts_once() {
+    fn a_drop_counts_once() {
         assert_eq!(monotonic_faults(&[(1.0, 20.0, 2000.0), (2.0, 12.0, 2000.0),
-            (602.0, 13.0, 2000.0), (603.0, 20.0, 2000.0)], 1000.0), 1);
-        let unresolved = [(1.0, 20.0, 2000.0), (2.0, 12.0, 2000.0)];
-        assert_eq!(monotonic_faults(&unresolved, 601.0), 0);
-        assert_eq!(monotonic_faults(&unresolved, 602.0), 1);
+            (602.0, 13.0, 2000.0), (603.0, 20.0, 2000.0)]), 1);
+        // A drop to a value the meter held counts once readings stay below for ten minutes.
+        let replay = [(0.0, 12.0, 2000.0), (1.0, 20.0, 2000.0), (2.0, 12.0, 2000.0)];
+        assert_eq!(monotonic_faults(&replay), 0);
+        assert_eq!(monotonic_faults(&[replay.as_slice(), &[(601.0, 12.0, 2000.0)]].concat()), 0);
+        assert_eq!(monotonic_faults(&[replay.as_slice(), &[(602.0, 12.0, 2000.0)]].concat()), 1);
     }
 
     #[test]
-    fn interleaved_accounts_fault_when_low_snapshots_outlast_recovery_window() {
-        assert_eq!(monotonic_faults(&[(1.0, 40.0, 3000.0), (2.0, 10.0, 3000.0),
-            (603.0, 41.0, 3000.0), (604.0, 11.0, 3000.0), (1205.0, 42.0, 3000.0)], 1500.0), 2);
+    fn interleaved_accounts_on_one_reset_count_each_time_the_other_appears() {
+        assert_eq!(monotonic_faults(&[(0.0, 0.0, 3000.0), (1.0, 40.0, 3000.0), (2.0, 10.0, 3000.0),
+            (603.0, 41.0, 3000.0), (604.0, 11.0, 3000.0), (1205.0, 42.0, 3000.0)]), 2);
     }
 
     #[test]
     fn meter_drop_across_reset_epochs_is_expected() {
-        assert_eq!(monotonic_faults(&[(1.0, 20.0, 100.0), (101.0, 1.0, 18100.0)], 1000.0), 0);
+        assert_eq!(monotonic_faults(&[(1.0, 20.0, 100.0), (101.0, 1.0, 18100.0)]), 0);
+    }
+
+    #[test]
+    fn a_stale_status_line_adds_no_usage() {
+        // An idle session redraws an older weekly 40% between current 65% readings, and later 65% after 66%.
+        const BASE: u64 = 1_700_000_000;
+        let root = std::env::temp_dir().join(format!("caix-health-stale-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let mut config = PlatformConfig::new(OsFamily::Linux, root.clone());
+        config.claude_dir = Some(root.join("claude"));
+        config.codex_dir = Some(root.join("codex"));
+        fs::create_dir_all(root.join("claude").join("projects")).unwrap();
+        fs::create_dir_all(root.join("codex").join("sessions")).unwrap();
+        let reset = BASE + 400_000;
+        let mut rows = Vec::new();
+        for (at, pct) in [(0, 40), (3_000, 65), (90_000, 65), (90_001, 40), (90_002, 40), (90_005, 65), (90_100, 66),
+            (93_000, 65), (96_000, 66)]
+        {
+            let raw = format!(r#"{{"rate_limits":{{"seven_day":{{"used_percentage":{pct},"resets_at":{reset}}}}}}}"#);
+            rows.extend(status::parse_hook(raw.as_bytes(), Provider::Claude, (BASE + at) as f64));
+        }
+        journal::append_v03(&crate::default_journal(&config), &rows).unwrap();
+        // The second window starts on the stale reading, so only the earlier readings show it is stale.
+        for since in [BASE + 50_000, BASE + 90_001] {
+            let (report, events) = collect(&config, since as f64, (BASE + 100_000) as f64, &Plans::default(), true);
+            assert_eq!(report.faults[0], 0, "{report:?}");
+            let rise: i32 = events.iter().filter(|event| event.cell.ends_with("/7d")).map(|event| event.delta_reading).sum();
+            assert_eq!(rise, 1, "only 65% to 66% is usage: {events:?}");
+            assert!(events.iter().all(|event| event.delta_reading <= 1), "{events:?}");
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -523,8 +532,10 @@ mod tests {
         for planted in std::iter::once(None).chain((0..CHECKS.len()).map(Some)) {
             let mut rows = Vec::new();
             for (at, pct, reset) in [
+                // A fall of more than a point to a value the meter never held while observed.
                 (BASE, 1, BASE + 600),
-                (BASE + 3, if planted == Some(0) { 0 } else { 2 }, BASE + 600),
+                (BASE + 1, if planted == Some(0) { 6 } else { 1 }, BASE + 600),
+                (BASE + 3, 2, BASE + 600),
                 (BASE + 602, 0, BASE + 600 + if planted == Some(1) { 7500 } else { 18_000 }),
             ] {
                 let raw = format!(r#"{{"rate_limits":{{"five_hour":{{"used_percentage":{pct},"resets_at":{reset}}}}}}}"#);
@@ -562,7 +573,7 @@ mod tests {
                 fs::write(&rollout, content).unwrap();
             }
             let (report, _) = collect(&config, BASE as f64, (BASE + 1000) as f64, &Plans::default(), false);
-            assert_eq!(report.readings, 3, "fixture should have three readings");
+            assert_eq!(report.readings, 4, "fixture should have four readings");
             let failed: Vec<_> = report.faults.iter().enumerate().filter_map(|(i, &count)| (count != 0).then_some(i)).collect();
             assert_eq!(failed, planted.into_iter().collect::<Vec<_>>(), "{report:?}");
             assert_eq!(Report::decode(&report.encode()).unwrap(), report);

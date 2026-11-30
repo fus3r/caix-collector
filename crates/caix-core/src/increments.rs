@@ -306,7 +306,8 @@ pub fn scan_increments_with(
     let data = config.native_data_dir();
     let warden = options.include_warden.then(|| config.warden_support_dir());
     let parsed = cache::scan(config, &data, options.use_cache, options.since, options.since);
-    let claude = local_readings(config, &data, warden.as_deref());
+    // Pair only readings of a monotone segment: a stale status line would add its climb back as usage.
+    let claude = crate::segments::current(&local_readings(config, &data, warden.as_deref()));
     let mut out = project(Provider::Claude, account, claude_readings(&claude, &options.plans),
         &parsed.claude.iter().map(IncrementWork::from).collect::<Vec<_>>(), options.since);
     out.claude_pairing_unverified = true;

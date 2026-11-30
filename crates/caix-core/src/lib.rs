@@ -13,6 +13,7 @@ mod disk;
 pub mod increments;
 pub mod inbox;
 pub mod journal;
+pub mod segments;
 mod json;
 pub mod platform;
 pub mod pricing;

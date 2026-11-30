@@ -25,7 +25,7 @@ const METHODS_V02: &str = "caix-methods-v0.2.0";
 // and the client versions that bundled them.
 const HISTORICAL_METHODS: &[(&str, &str, &[&str])] = &[
     // Release policy
-    ("1ea1e489f7ff4af75723f891790b03af75b6ea53597cfe1d86a383da31d40c50", METHODS_V02, &["0.3.4", "0.3.6", "0.3.7", "0.3.8", "0.3.9"]),
+    ("1ea1e489f7ff4af75723f891790b03af75b6ea53597cfe1d86a383da31d40c50", METHODS_V02, &["0.3.4", "0.3.6", "0.3.7", "0.3.8", "0.3.9", "0.3.10"]),
     // v0.3 harness fixes
     ("423594abe74b3ea8b3f4207f621921f76bc71d26f15e0344dddc217bfb1606a5", METHODS_V02,
         &["0.2.0", "0.3.0", "0.3.1", "0.3.2", "0.3.3", "0.3.4", "0.3.5", "0.3.6"]),

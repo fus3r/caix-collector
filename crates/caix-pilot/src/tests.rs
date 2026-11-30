@@ -373,16 +373,21 @@ fn v03_snapshots_are_immutable_and_exclude_known_open_windows() {
 }
 
 #[test]
-fn previous_client_exports_with_the_current_methods_still_verify() {
+fn previous_client_exports_verify_with_the_methods_they_bundled() {
     let root = fixture_dir();
     let keys = root.path().join("keys");
     let path = root.path().join("previous.json");
     let current = write_export_v03(&path, &[window(day("2026-11-05"))], &options(&keys), false).unwrap();
-    assert_eq!(current.client_version, "0.3.10");
+    assert_eq!(current.client_version, "0.3.11");
+    // 0.3.11 states the stale-reading rule in METHODS.md; 0.3.10 bundled the text before it.
     let mut payload = json::parse(&fs::read(&path).unwrap()).unwrap();
-    replace(&mut payload, "client_version", "0.3.9".into());
+    replace(&mut payload, "client_version", "0.3.10".into());
+    let claimed = payload.clone();
+    replace(&mut payload, "methods_sha256", "1ea1e489f7ff4af75723f891790b03af75b6ea53597cfe1d86a383da31d40c50".into());
     let previous = verify(sign_fixture(payload, &keys)).unwrap();
-    assert_eq!(previous.client_version, "0.3.9");
-    assert!(!previous.uses_older_methods());
+    assert_eq!(previous.client_version, "0.3.10");
+    assert!(previous.uses_older_methods());
     assert_eq!(previous.windows, current.windows);
+    // A previous client never bundled the current text.
+    assert!(verify(sign_fixture(claimed, &keys)).is_err());
 }
